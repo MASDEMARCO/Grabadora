@@ -258,15 +258,36 @@ public class RecorderService extends Service {
             c.setReadTimeout(7 * 60 * 1000);
             code = c.getResponseCode();
         }
+        String host = c.getURL().getHost();
         String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
         c.disconnect();
-        if (!body.trim().startsWith("{")) throw new IOException("respuesta inesperada del servidor (" + code + ")");
+        if (!body.trim().startsWith("{")) throw new IOException(explain(code, host, body));
         return body;
+    }
+
+    /** Explica en claro qué devolvió Google cuando la respuesta no es JSON. */
+    static String explain(int code, String host, String body) {
+        String b = body == null ? "" : body;
+        String low = b.toLowerCase();
+        if (host.contains("accounts.google") || low.contains("servicelogin") || low.contains("signin"))
+            return "Google pide iniciar sesión: en Implementar › Gestionar implementaciones pon 'Quién tiene acceso: Cualquier usuario' y crea una versión nueva.";
+        if (low.contains("dopost"))
+            return "La implementación no tiene el código del script (falta doPost). Pega Code.gs, guarda y en Gestionar implementaciones › editar elige 'Nueva versión'.";
+        if (code == 404 || low.contains("no se ha encontrado") || low.contains("not found"))
+            return "No existe esa URL (" + code + "). Copia de nuevo la URL de la aplicación web, la que termina en /exec.";
+        if (low.contains("unable to open") || low.contains("no se puede abrir") || low.contains("permission") || low.contains("permiso"))
+            return "Google no deja abrir el script (" + code + "). Revisa que el acceso sea 'Cualquier usuario' y que hayas ejecutado configurar() aceptando los permisos.";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("<title>(.*?)</title>", java.util.regex.Pattern.DOTALL | java.util.regex.Pattern.CASE_INSENSITIVE).matcher(b);
+        String t = m.find() ? m.group(1).trim() : b.replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+        if (t.length() > 160) t = t.substring(0, 160) + "…";
+        return "Respuesta inesperada de Google (código " + code + ", " + host + "): " + t;
     }
 
     static String ping(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences("cfg", MODE_PRIVATE);
-        String url = sp.getString("url", ""), token = sp.getString("token", "");
+        String url = sp.getString("url", "").trim(), token = sp.getString("token", "");
+        if (!url.startsWith("https://script.google.com/") ) return "{\"ok\":false,\"error\":\"La URL debe empezar por https://script.google.com/macros/s/ y terminar en /exec.\"}";
+        if (url.endsWith("/dev")) return "{\"ok\":false,\"error\":\"Esa es la URL de prueba (/dev). Usa la de la implementación, que termina en /exec.\"}";
         try {
             HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
             c.setInstanceFollowRedirects(false);
@@ -286,8 +307,9 @@ public class RecorderService extends Service {
                 c = (HttpURLConnection) new URL(loc).openConnection();
                 code = c.getResponseCode();
             }
+            String host = c.getURL().getHost();
             String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
-            if (!body.trim().startsWith("{")) return "{\"ok\":false,\"error\":\"Respuesta inesperada. Revisa que la URL termine en /exec y que el acceso sea 'Cualquier usuario'.\"}";
+            if (!body.trim().startsWith("{")) return "{\"ok\":false,\"error\":" + q(explain(code, host, body)) + "}";
             return body;
         } catch (Exception e) {
             return "{\"ok\":false,\"error\":" + q("Sin conexión con el servidor: " + e.getMessage()) + "}";
